@@ -22,7 +22,7 @@ services:
   - type: cron
     name: dice-scraper-daily
     env: python
-    schedule: "30 16 * * *" # Runs every day at 4:30 PM UTC = 10:00 PM IST (UTC+5:30)
+    schedule: "0 19 * * 0-4" # 7:00 PM UTC (Sun-Thu) = 12:30 AM IST (Mon-Fri)
     buildCommand: pip install -r requirements.txt
     startCommand: python scheduler.py
     envVars:
