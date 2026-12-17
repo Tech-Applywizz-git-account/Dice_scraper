@@ -1,0 +1,20 @@
+{
+  "client": {
+    "applywizz_id": "TEST-001",
+    "role": "Data Analyst",
+    "alternate_roles": "Business Intelligence Analyst",
+    "experience": 3,
+    "experience_raw": "3",
+    "locations": ["Connecticut"],
+    "work_preference": "all",
+    "sponsorship": "no",
+    "exclude_companies": []
+  },
+  "jobs": [
+    {"url": "https://www.dice.com/job-detail/fixture-1", "title": "Data Analyst", "company": "Example One", "city": "Hartford", "state": "CT", "experience": "2+ years", "employment_type": "Full Time", "expected": "accept"},
+    {"url": "https://www.dice.com/job-detail/fixture-2", "title": "Software Engineer", "company": "Example Two", "city": "Hartford", "state": "CT", "experience": "2+ years", "employment_type": "Full Time", "expected": "reject"},
+    {"url": "https://www.dice.com/job-detail/fixture-3", "title": "Data Analyst", "company": "Example Three", "city": "Austin", "state": "TX", "experience": "2+ years", "employment_type": "Full Time", "expected": "reject"},
+    {"url": "https://www.dice.com/job-detail/fixture-4", "title": "Data Analyst", "company": "Example Four", "city": "Hartford", "state": "CT", "experience": "5+ years", "employment_type": "Full Time", "expected": "reject"},
+    {"url": "https://www.dice.com/job-detail/fixture-5", "title": "Data Analyst", "company": "Example Five", "city": "Hartford", "state": "CT", "experience": null, "employment_type": "Full Time", "expected": "reject"}
+  ]
+}

@@ -47,6 +47,14 @@ class Dice(Scraper):
         self.num_workers = 10
         self.seen_urls = set()
         self.base_url = DICE_BASE_URL
+        self.enable_headless_enrichment = False
+
+    def _maybe_enrich_required_fields(self, job_post: JobPost, job_url: str) -> None:
+        if self.enable_headless_enrichment and (
+            not getattr(job_post, 'experience', None)
+            or not getattr(job_post, 'employment_type', None)
+        ):
+            self._enrich_with_headless(job_post, job_url)
 
     def _extract_posted_and_updated(self, raw_str: str, description: str) -> Tuple[Optional[str], Optional[str]]:
         posted_at = None
@@ -137,6 +145,8 @@ class Dice(Scraper):
                 params["filters.postedDate"] = "THIRTY"
         if self.scraper_input.is_remote:
             params["filters.isRemote"] = "true"
+        if self.scraper_input.easy_apply:
+            params["filters.easyApply"] = "true"
         if getattr(self.scraper_input, "job_type", None):
             from jobspy_enhanced.model import JobType
             if self.scraper_input.job_type == JobType.FULL_TIME:
@@ -219,8 +229,7 @@ class Dice(Scraper):
             job_post = self._process_next_data_job(job_data_from_next, job_id, job_url, raw_html=raw_html, employment_type_raw=employment_type_raw)
             if job_post:
                 self._apply_w2_c2c_and_link(job_post, soup, raw_html, job_id)
-                if not job_post.compensation or not getattr(job_post, 'experience', None) or not getattr(job_post, 'employment_type', None):
-                    self._enrich_with_headless(job_post, job_url)
+                self._maybe_enrich_required_fields(job_post, job_url)
                 return job_post
 
         # Fallback: JSON-LD
@@ -228,8 +237,7 @@ class Dice(Scraper):
             job_post = self._process_structured_job(job_data_from_jsonld, job_id, job_url, soup, raw_html=raw_html, employment_type_raw=employment_type_raw)
             if job_post:
                 self._apply_w2_c2c_and_link(job_post, soup, raw_html, job_id)
-                if not job_post.compensation or not getattr(job_post, 'experience', None) or not getattr(job_post, 'employment_type', None):
-                    self._enrich_with_headless(job_post, job_url)
+                self._maybe_enrich_required_fields(job_post, job_url)
                 return job_post
 
         # Final fallback: HTML parse
@@ -237,8 +245,7 @@ class Dice(Scraper):
         job_post = self._parse_job_detail_page(soup, job_id, job_url, raw_html=raw_html, employment_type_raw=employment_type_raw)
         if job_post:
             self._apply_w2_c2c_and_link(job_post, soup, raw_html, job_id)
-            if not job_post.compensation or not getattr(job_post, 'experience', None) or not getattr(job_post, 'employment_type', None):
-                self._enrich_with_headless(job_post, job_url)
+            self._maybe_enrich_required_fields(job_post, job_url)
         return job_post
 
     def _process_next_data_job(self, job_data: Dict[str, Any], job_id: str, job_url: str, raw_html: str = "", employment_type_raw: str = None) -> JobPost:
@@ -276,6 +283,8 @@ class Dice(Scraper):
             posted_at=posted_at, updated_at=updated_at, job_type=job_type, compensation=compensation
         )
         object.__setattr__(job_post, 'employment_type', employment_type_raw)
+        object.__setattr__(job_post, 'is_easy_apply', job_data.get('easyApply') is True or job_data.get('isEasyApply') is True)
+        object.__setattr__(job_post, 'willing_to_sponsor', job_data.get('willingToSponsor') is True)
         if employment_type_raw:
             object.__setattr__(job_post, 'w2_c2c_type', employment_type_raw)
         if experience: object.__setattr__(job_post, 'experience', experience)
@@ -315,6 +324,8 @@ class Dice(Scraper):
             posted_at=posted_at, updated_at=updated_at, job_type=job_type, compensation=compensation
         )
         object.__setattr__(job_post, 'employment_type', employment_type_raw)
+        object.__setattr__(job_post, 'is_easy_apply', job_data.get('easyApply') is True or job_data.get('isEasyApply') is True)
+        object.__setattr__(job_post, 'willing_to_sponsor', job_data.get('willingToSponsor') is True)
         if employment_type_raw:
             object.__setattr__(job_post, 'w2_c2c_type', employment_type_raw)
         if experience: object.__setattr__(job_post, 'experience', experience)
@@ -380,7 +391,7 @@ class Dice(Scraper):
         badge_combined = ' | '.join(badge_texts)
         if any(k in badge_combined for k in ['w2', 'w-2']): return 'W2'
         if any(k in badge_combined for k in ['c2c', 'c-2-c', 'corp to corp', 'corp-to-corp']): return 'C2C'
-        if any(k in badge_combined for k in ['contract independent', 'independent contractor', 'contract to hire']): return 'W2'
+        if any(k in badge_combined for k in ['contract independent', 'independent contractor', 'contract to hire']): return 'Contract'
         return None
 
     def _extract_dice_apply_url(self, raw_html: str, job_id: str) -> Optional[str]:
@@ -389,6 +400,18 @@ class Dice(Scraper):
         return f"https://www.dice.com/job-applications/{job_id}/start-apply"
 
     def _apply_w2_c2c_and_link(self, job_post: JobPost, soup: BeautifulSoup, raw_html: str, job_id: str) -> None:
+        header = soup.find(attrs={'data-testid': 'job-detail-header-card'})
+        easy_apply = bool(header and header.find(string=re.compile(r'^\s*Easy Apply\s*$', re.I)))
+        internal_wizard = bool(re.search(
+            r'job-applications(?:%2[fF]|/)[a-f0-9-]{36}(?:%2[fF]|/)wizard', raw_html
+        ))
+        internal_type = bool(re.search(r'applyType(?:\\?\")?\s*:\s*\\?\"Internal\\?\"', raw_html))
+        easy_apply = easy_apply or (internal_wizard and internal_type)
+        object.__setattr__(job_post, 'is_easy_apply', easy_apply or getattr(job_post, 'is_easy_apply', False))
+        if header:
+            header_text = header.get_text(' ', strip=True)
+            if re.search(r'\bremote\b', header_text, re.I):
+                object.__setattr__(job_post, 'is_remote', True)
         if not getattr(job_post, 'employment_type', None):
             emp = util.extract_dice_employment_type(soup)
             if emp:

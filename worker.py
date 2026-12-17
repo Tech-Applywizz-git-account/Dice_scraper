@@ -3,10 +3,11 @@ import csv
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from config import REDIS_URL, TEST_CLIENT_IDS
 from api_client import get_active_clients, get_client_details, extract_client_requirements, get_job_roles
 from filtering import filter_jobs_for_client, resolve_allowed_roles, extract_job_experience, clean_role_name
-from process_clients import get_jobs_from_dice
+from dice_search import get_jobs_from_dice
 
 def build_search_roles(requirements, role_data):
     """Combines API roles and domain metadata into a prioritized list of search strings."""
@@ -28,20 +29,20 @@ def build_search_roles(requirements, role_data):
                 search_roles.append(a_clean)
                 
     # 3. Domain expanded roles from role_data
-    for r in allowed:
+    for r in sorted(allowed):
         if r.lower() not in [s.lower() for s in search_roles]:
             search_roles.append(r)
-            
-    # Limit search roles to the top 4 most relevant to avoid excessive scraping requests
-    return search_roles[:4]
+
+    explicit_count = 1 + len([r for r in str(alt_roles or "").split(",") if r.strip()])
+    return search_roles[:max(4, explicit_count)]
 
 def process_client(applywizz_id, to_db: bool = True):
     """
     Worker function for a single applywizz_id.
-    If to_db is True, inserts results into Azure PostgreSQL.
+    If to_db is True, inserts results into PostgreSQL hosted in AWS.
     If to_db is False, returns the list of matched job detail dicts (for CSV export).
     """
-    print(f"\nWorker started for {applywizz_id}")
+    print("\nWorker started")
     
     try:
         print(f"Fetching client details...")
@@ -53,20 +54,20 @@ def process_client(applywizz_id, to_db: bool = True):
         search_roles = build_search_roles(requirements, role_data)
         locations = requirements.get("locations", [])
         if not locations:
-            locations = ["United States"]
+            print("No U.S. location preference; skipping client")
+            return []
             
-        print(f"Requirements loaded. Roles: {search_roles}, Locations count: {len(locations)}")
+        print(f"Requirements loaded. Search roles count: {len(search_roles)}, locations count: {len(locations)}")
         
         all_jobs = []
         job_trace_map = {}
         # Scrape Dice for each role and location combination
         print("Dice scraping started...")
-        client_country = requirements.get("country") or "United States"
+        client_country = "United States"
         for role in search_roles:
             if not role: continue
             for location in locations:
                 if not location: continue
-                # print(f"Scraping Dice for role: '{role}' in '{location}' for {applywizz_id}")
                 jobs = get_jobs_from_dice(role, location, client_country)
                 for j in jobs:
                     j_url = getattr(j, 'job_url', None)
@@ -150,7 +151,7 @@ def process_client(applywizz_id, to_db: bool = True):
                 'job_url': job.job_url,
                 'company': job.company_name or '',
                 'company_email': requirements.get('company_email', None),
-                'scraped_at': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC') if 'timezone' in globals() else None,
+                'scraped_at': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'),
                 # DB / internal compatibility fields
                 'url': job.job_url,
                 'title': job.title,
@@ -187,29 +188,29 @@ def process_client(applywizz_id, to_db: bool = True):
             print(f"Inserted: {inserted}")
             print(f"Duplicates skipped: {skipped}")
             
-        print(f"{applywizz_id} completed.")
+        print("Worker completed")
         return client_records
         
     except Exception as e:
-        print(f"ERROR processing {applywizz_id}: {str(e)}")
-        raise e
+        print(f"Worker failed ({type(e).__name__})")
+        raise RuntimeError("Client processing failed") from None
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Render Worker for Dice Scraper")
     parser.add_argument('--test-mode', action='store_true', help="Run local test without Redis/Database and export to CSV")
-    parser.add_argument('--clients', '--ids', type=str, default=None, help="Comma-separated client IDs to test (e.g. AWL-39223,AWL-32830)")
+    parser.add_argument('--clients', '--ids', type=str, default=None, help="Comma-separated client IDs to test")
     parser.add_argument('--limit', type=int, default=None, help="Number of active clients to test (default: all active clients)")
-    parser.add_argument('--csv', type=str, default="test_results_clients.csv", help="Output CSV path for test mode")
+    parser.add_argument('--csv', type=str, default="local-data/output/test_results_clients.csv", help="Output CSV path for test mode")
     args = parser.parse_args()
     
     if args.test_mode:
         test_ids = []
         if args.clients:
             test_ids = [c.strip() for c in args.clients.split(',') if c.strip()]
-            print(f"Running in TEST MODE with specified client IDs from CLI: {test_ids}")
+            print(f"Running in TEST MODE with {len(test_ids)} specified clients")
         elif TEST_CLIENT_IDS:
             test_ids = [c.strip() for c in TEST_CLIENT_IDS.split(',') if c.strip()]
-            print(f"Running in TEST MODE with client IDs from TEST_CLIENT_IDS: {test_ids}")
+            print(f"Running in TEST MODE with {len(test_ids)} configured clients")
         else:
             try:
                 active_ids = get_active_clients()
@@ -220,10 +221,8 @@ if __name__ == '__main__':
                     print(f"Running in TEST MODE with all {len(active_ids)} active clients...")
                     test_ids = active_ids
             except Exception as e:
-                print(f"Failed to fetch active clients: {e}")
+                print(f"Failed to fetch active clients ({type(e).__name__})")
                 sys.exit(1)
-                
-        print(f"Testing with clients: {test_ids}")
         
         all_test_results = []
         for awl_id in test_ids:
@@ -231,10 +230,11 @@ if __name__ == '__main__':
                 records = process_client(awl_id, to_db=False)
                 all_test_results.extend(records)
             except Exception as e:
-                print(f"Error processing {awl_id}: {e}")
+                print(f"Test client failed ({type(e).__name__})")
                 
         # Write results to CSV file with exact user-requested columns
         csv_path = args.csv
+        Path(csv_path).parent.mkdir(parents=True, exist_ok=True)
         fieldnames = [
             'awl_id',
             'client_experience',
@@ -260,7 +260,7 @@ if __name__ == '__main__':
             writer.writeheader()
             writer.writerows(all_test_results)
             
-        print(f"\n[SUCCESS] Saved {len(all_test_results)} matched jobs for {len(test_ids)} clients to {csv_path}")
+        print(f"\n[SUCCESS] Saved {len(all_test_results)} matched jobs for {len(test_ids)} clients")
         sys.exit(0)
         
     if not REDIS_URL:

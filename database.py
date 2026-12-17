@@ -6,48 +6,9 @@ def get_connection():
     validate_config()
     return psycopg2.connect(DATABASE_URL)
 
-def init_db():
-    """Ensure the unique constraint exists for duplicate protection."""
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            # Check if constraint exists
-            cur.execute("""
-                SELECT constraint_name 
-                FROM information_schema.table_constraints 
-                WHERE table_name = 'dice_scraped_jobs' 
-                AND constraint_type = 'UNIQUE' 
-                AND constraint_name = 'dice_scraped_jobs_url_applywizz_unique';
-            """)
-            if not cur.fetchone():
-                print("Adding unique constraint dice_scraped_jobs_url_applywizz_unique to dice_scraped_jobs table...")
-                cur.execute("""
-                    ALTER TABLE public.dice_scraped_jobs 
-                    ADD CONSTRAINT dice_scraped_jobs_url_applywizz_unique UNIQUE (url, applywizz_id);
-                """)
-                conn.commit()
-            else:
-                print("Unique constraint dice_scraped_jobs_url_applywizz_unique already exists.")
-                
-            # Add columns if they do not exist
-            cur.execute("""
-                ALTER TABLE public.dice_scraped_jobs 
-                ADD COLUMN IF NOT EXISTS description text,
-                ADD COLUMN IF NOT EXISTS location text,
-                ADD COLUMN IF NOT EXISTS job_type text,
-                ADD COLUMN IF NOT EXISTS scraped_experience text,
-                ADD COLUMN IF NOT EXISTS search_keyword text,
-                ADD COLUMN IF NOT EXISTS search_location text,
-                ADD COLUMN IF NOT EXISTS posted_at text,
-                ADD COLUMN IF NOT EXISTS updated_at text;
-            """)
-            conn.commit()
-    finally:
-        conn.close()
-
 def upsert_jobs(jobs_data):
     """
-    Inserts jobs into Azure PostgreSQL. Skips existing jobs (duplicate URL + applywizz_id).
+    Inserts jobs into PostgreSQL in AWS. Skips existing jobs (duplicate URL + applywizz_id).
     
     jobs_data should be a list of dicts:
     [{'url': '...', 'title': '...', 'company': '...', 'applywizz_id': '...', 'company_email': '...'}]

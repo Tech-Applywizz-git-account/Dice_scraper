@@ -17,3 +17,7 @@ test_results_2_clients.csv
 *.csv
 *.sql
 dist
+local-data/
+reports/
+.playwright-mcp/
+scraped_jobs_analysis_report.md

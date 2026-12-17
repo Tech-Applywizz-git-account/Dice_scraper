@@ -1,6 +1,7 @@
 import re
 import math
 import itertools
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Optional, Set, Tuple
 
 # US States mapping: 2-letter postal code <-> full lowercase state name
@@ -219,87 +220,10 @@ def matches_job_role(job_title: str, allowed_roles: List[str]) -> bool:
     return False
 
 
-INTERNSHIP_KEYWORDS_REGEX = re.compile(
-    r'\b(intern|interns|internship|internships|co-op|coop|co-operative|trainee|apprentice|apprenticeship|student)\b',
-    re.IGNORECASE
-)
-
-SENIORITY_EXECUTIVE_REGEX = re.compile(
-    r'\b(principal|staff(?:\s+engineer)?|architect|director|vp|vice\s+president|head\s+of|chief|executive)\b',
-    re.IGNORECASE
-)
-
-SENIORITY_LEAD_REGEX = re.compile(
-    r'\b(lead|team\s+lead|tech\s+lead|manager|engineering\s+manager)\b',
-    re.IGNORECASE
-)
-
-SENIORITY_SENIOR_REGEX = re.compile(
-    r'\b(senior|sr\.?|sr\b)\b',
-    re.IGNORECASE
-)
-
-def is_internship_or_trainee_role(title: str) -> bool:
-    """Checks if a job title represents an internship or trainee position."""
-    if not title:
-        return False
-    return bool(INTERNSHIP_KEYWORDS_REGEX.search(title))
-
-
-def is_seniority_compatible(job_title: str, client_exp: float, client_wants_internship: bool = False) -> bool:
-    """
-    Validates whether the seniority level in job_title is appropriate for client_exp.
-    Rules:
-    1. Intern/Trainee:
-       - If client has >= 1.0 year of experience and didn't explicitly request an internship, reject.
-    2. Executive / Principal / Staff / Architect / Director / VP:
-       - Requires client to have at least 6.0 years of experience.
-    3. Lead / Manager:
-       - Requires client to have at least 5.0 years of experience.
-    4. Senior:
-       - Requires client to have at least 2.5 years of experience.
-    """
-    if not job_title:
-        return True
-        
-    t_lower = job_title.lower()
-    
-    # 1. Internship / Trainee
-    if is_internship_or_trainee_role(t_lower):
-        if not client_wants_internship and client_exp > 0:
-            return False
-            
-    # 2. Executive / Principal / Staff / Architect / Director / VP
-    if SENIORITY_EXECUTIVE_REGEX.search(t_lower):
-        if client_exp < 6.0:
-            return False
-            
-    # 3. Lead / Manager
-    if SENIORITY_LEAD_REGEX.search(t_lower):
-        if client_exp < 5.0:
-            return False
-            
-    # 4. Senior
-    if SENIORITY_SENIOR_REGEX.search(t_lower):
-        if client_exp < 4.0:
-            return False
-            
-    return True
-
-
 def matches_employment_type(job: Any, client_exp: float = 0.0) -> Tuple[bool, str]:
     """
-    Validates whether the job's employment type is acceptable for the client.
-    Priority order:
-    1. If it contains Full Time, allow.
-    2. If it contains Contract W2 / W2, allow (accepted for all clients).
-    3. If it contains other contract types (C2C, Corp to Corp, 1099, Independent Contractor, unspecified contract), reject.
-    4. If it contains Internship:
-       - allow only when client experience is exactly 0 (<= 0.0).
-       - reject when client experience > 0.
-    5. If employment type is missing or ambiguous, reject conservatively.
-    
-    Returns (is_accepted, reason).
+    Accept an explicit full-time or W2 contract type. Reject other contracts,
+    internships, part-time work, and unknown types.
     """
     emp_type = getattr(job, 'employment_type', None) or getattr(job, 'w2_c2c_type', None)
     
@@ -317,39 +241,33 @@ def matches_employment_type(job: Any, client_exp: float = 0.0) -> Tuple[bool, st
         return False, "missing_employment_type"
         
     emp_lower = emp_str.lower()
+    description = str(getattr(job, 'description', '') or '')
+    explicit_w2 = bool(re.search(r'\bw-?2\b', emp_lower + ' ' + description, re.I))
+    fixed_term = bool(re.search(
+        r'\b(?:job|position|assignment|contract)?\s*duration\s*:\s*'
+        r'(?:\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\s*[-–]\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}'
+        r'|\d+\s*(?:months?|weeks?)\b)',
+        description, re.I,
+    ))
+    contract_role = bool(re.search(
+        r'\b(?:contract|contractual|temporary|fixed[ -]term)\s+(?:job|position|role|assignment)\b'
+        r'|\b(?:job|position|role|assignment)\s+(?:is\s+)?(?:contract|contractual|temporary|fixed[ -]term)\b',
+        description, re.I,
+    ))
+    if (fixed_term or contract_role) and not explicit_w2:
+        return False, "contract_or_other_type"
     
-    # Priority 1: Accept Full Time
+    # W2 contracts qualify; other contracts do not.
+    if re.search(r'\b(contract\s+w-?2|w-?2)\b', emp_lower):
+        return True, "w2_contract"
+
+    if re.search(r'\b(contract|contractor|c2c|c-2-c|1099|intern|internship|co-?op|part[\s-]*time|corp\s*to\s*corp)\b', emp_lower):
+        return False, "contract_or_other_type"
+
     if re.search(r'\bfull[\s\-_]*time\b', emp_lower):
         return True, "full_time"
         
-    # Priority 2: Accept Contract W2 (W2 is allowed for all clients)
-    if re.search(r'\b(contract\s+w-?2|w-?2)\b', emp_lower):
-        return True, "w2_contract"
-        
-    # Priority 3: Reject non-W2 contracts (C2C, Corp to Corp, 1099, Independent Contractor, unspecified contract)
-    contract_rejected_patterns = [
-        r'\bcorp\s*[-–]?\s*to\s*[-–]?\s*corp\b',
-        r'\bcontract\s+corp\s+to\s+corp\b',
-        r'\bcontract\s+c2c\b',
-        r'\bc2c\b',
-        r'\bc-2-c\b',
-        r'\b1099\b',
-        r'\bindependent\s+contractor\b',
-        r'\bcontract\s+independent\b',
-        r'\bcontract\s+to\s+hire\b',
-        r'\bcontract\b',
-    ]
-    if any(re.search(pat, emp_lower) for pat in contract_rejected_patterns):
-        return False, "contract"
-        
-    # Priority 4: Internship
-    if re.search(r'\b(intern|internship|co-?op)\b', emp_lower):
-        if client_exp <= 0.0:
-            return True, "internship_allowed_for_0_exp"
-        else:
-            return False, "internship_rejected_for_experienced_client"
-            
-    # Priority 5: Missing or ambiguous employment type (e.g. Part Time, Third Party, etc.)
+    # Unknown or unsupported employment types are ineligible.
     return False, "ambiguous_employment_type"
 
 
@@ -410,6 +328,43 @@ def extract_job_experience(job) -> Optional[float]:
             pass
             
     return None
+
+
+def experience_matches(job, client_years):
+    stated = getattr(job, 'experience', None)
+    if not stated:
+        description = getattr(job, 'description', None) or ''
+        if description:
+            from jobspy_enhanced.dice.util import extract_experience_from_description
+            stated = extract_experience_from_description(description)
+    if not stated:
+        return False
+    numbers = re.findall(r'\d+(?:\.\d+)?', str(stated))
+    if not numbers:
+        return False
+    lower = float(numbers[0])
+    upper = float(numbers[1]) if len(numbers) > 1 and re.search(r'\d\s*[-–]\s*\d', str(stated)) else None
+    years = float(client_years)
+    if upper is not None:
+        return lower - 1 <= years <= upper + 1
+    if '+' in str(stated):
+        return years >= lower - 1
+    return abs(years - lower) <= 1
+
+
+def is_recent_posting(job, now=None):
+    value = getattr(job, 'posted_at', None)
+    if not value:
+        return False
+    try:
+        posted = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except ValueError:
+        return False
+    if posted.tzinfo is None:
+        return False
+    now = now or datetime.now(timezone.utc)
+    age = now - posted.astimezone(timezone.utc)
+    return timedelta(0) <= age <= timedelta(hours=72)
 
 
 def matches_location_preference(job, location_preferences: List[str], work_preference: str = "all", client_country: str = "United States") -> bool:
@@ -549,27 +504,41 @@ def matches_location_preference(job, location_preferences: List[str], work_prefe
     return False
 
 
-def filter_jobs_for_client(jobs, requirements):
+def matches_preferences(job, prefs):
+    if not prefs or str(prefs).strip().lower() == 'na':
+        return True
+    prefs_lower = str(prefs).lower()
+    title_lower = (job.title or "").lower()
+    if "avoid" in prefs_lower or "do not apply" in prefs_lower or "don't apply" in prefs_lower:
+        for term in ("architect", "senior", "lead", "manager"):
+            if term in prefs_lower and term in title_lower:
+                return False
+    if "apply only to" in prefs_lower:
+        match = re.search(r'apply only to([^:]+)', prefs_lower)
+        if match:
+            only_roles = [r.strip() for r in match.group(1).split(',')]
+            if only_roles and not any(r in title_lower for r in only_roles if r):
+                return False
+    return True
+
+
+def filter_jobs_for_client(jobs, requirements, decision_reasons=None):
     """
     Applies business rules to filter scraped jobs based on API requirements:
     1. Company exclusion
     2. Domain / Job Roles match (rejects domain mismatches)
-    3. Experience check (strict matching: 5 -> <=5; 5.5/5+ -> <=6)
+    3. Experience check against the posting's stated requirement
     4. Location preference check (state/city matching, remote handling)
     5. Work preference check (remote / hybrid / all)
     6. Sponsorship check
     7. Custom client preferences (avoid architect, lead, etc.)
     """
-    from process_clients import matches_preferences
-
     filtered_jobs = []
     seen_urls = set()
     
     client_exp_val = requirements.get("experience", 0.0)
-    client_exp_raw = requirements.get("experience_raw", "")
-    max_exp = calculate_max_experience(client_exp_val, client_exp_raw)
-    
-    exclude_list = [c.strip().lower() for c in requirements.get("exclude_companies", []) if c.strip()]
+    normalize_company = lambda value: re.sub(r'[^a-z0-9]+', ' ', str(value or '').lower()).strip()
+    exclude_list = [normalize_company(c) for c in requirements.get("exclude_companies", []) if normalize_company(c) not in ('', 'na')]
     work_pref = requirements.get("work_preference", "all").lower()
     sponsorship = requirements.get("sponsorship", "no").lower()
     locations = requirements.get("locations", [])
@@ -581,26 +550,44 @@ def filter_jobs_for_client(jobs, requirements):
     country = requirements.get("country", "United States")
     allowed_roles = resolve_allowed_roles(primary_role, alternate_roles, role_data, country=country)
     
-    client_prefs = "na"
-    rejection_reasons = {"company": 0, "role": 0, "employment_type": 0, "seniority": 0, "experience": 0, "location": 0, "work_pref": 0, "sponsorship": 0, "client_prefs": 0}
+    client_prefs = requirements.get("client_preferences", "")
+    rejection_reasons = {"easy_apply": 0, "posted_at": 0, "company": 0, "role": 0, "employment_type": 0, "experience": 0, "location": 0, "work_pref": 0, "sponsorship": 0, "client_prefs": 0}
     
     for job in jobs:
         if not job or not getattr(job, 'job_url', None):
             continue
             
         if job.job_url in seen_urls:
+            if decision_reasons is not None:
+                decision_reasons[job.job_url] = "duplicate_url"
+            continue
+
+        if getattr(job, 'is_easy_apply', None) is not True:
+            rejection_reasons["easy_apply"] += 1
+            if decision_reasons is not None:
+                decision_reasons[job.job_url] = "easy_apply"
+            continue
+
+        if not is_recent_posting(job):
+            rejection_reasons["posted_at"] += 1
+            if decision_reasons is not None:
+                decision_reasons[job.job_url] = "posted_at"
             continue
             
         # 1. Company exclusion
-        comp_name = (getattr(job, 'company_name', '') or "").lower()
-        if comp_name and any(exc in comp_name for exc in exclude_list if exc and exc != 'na'):
+        comp_name = normalize_company(getattr(job, 'company_name', ''))
+        if exclude_list and (not comp_name or comp_name in exclude_list):
             rejection_reasons["company"] += 1
+            if decision_reasons is not None:
+                decision_reasons[job.job_url] = "company"
             continue
             
         # 2. Domain / Job Role check (only get jobs in the domain job roles)
         job_title = getattr(job, 'title', '') or ''
         if not matches_job_role(job_title, allowed_roles):
             rejection_reasons["role"] += 1
+            if decision_reasons is not None:
+                decision_reasons[job.job_url] = "role"
             continue
             
         # 2b. Employment type check (Full Time vs Contract/W2/C2C vs Internship)
@@ -608,24 +595,22 @@ def filter_jobs_for_client(jobs, requirements):
         is_emp_ok, emp_reason = matches_employment_type(job, client_exp_float)
         if not is_emp_ok:
             rejection_reasons["employment_type"] += 1
+            if decision_reasons is not None:
+                decision_reasons[job.job_url] = "employment_type"
             continue
 
-        # 2c. Seniority & Internship check
-        client_roles_text = f"{primary_role} {alternate_roles}"
-        client_wants_internship = is_internship_or_trainee_role(client_roles_text)
-        if not is_seniority_compatible(job_title, client_exp_float, client_wants_internship):
-            rejection_reasons["seniority"] += 1
-            continue
-            
-        # 3. Experience check (strict max experience)
-        job_exp = extract_job_experience(job)
-        if job_exp is not None and job_exp > max_exp:
+        # 3. Experience check
+        if not experience_matches(job, client_exp_val):
             rejection_reasons["experience"] += 1
+            if decision_reasons is not None:
+                decision_reasons[job.job_url] = "experience"
             continue
             
         # 4. Location preference check
         if not matches_location_preference(job, locations, work_pref, client_country=country):
             rejection_reasons["location"] += 1
+            if decision_reasons is not None:
+                decision_reasons[job.job_url] = "location"
             continue
             
         # 5. Work preference check
@@ -636,6 +621,8 @@ def filter_jobs_for_client(jobs, requirements):
         if work_pref == 'remote':
             if not is_remote:
                 rejection_reasons["work_pref"] += 1
+                if decision_reasons is not None:
+                    decision_reasons[job.job_url] = "work_pref"
                 continue
         elif work_pref == 'hybrid':
             is_hybrid = False
@@ -643,22 +630,32 @@ def filter_jobs_for_client(jobs, requirements):
                 is_hybrid = True
             if not is_hybrid:
                 rejection_reasons["work_pref"] += 1
+                if decision_reasons is not None:
+                    decision_reasons[job.job_url] = "work_pref"
                 continue
                 
         # 6. Sponsorship check
         if sponsorship == 'yes':
-            if "no sponsorship" in desc_lower or "no h1b" in desc_lower:
+            positive = getattr(job, 'willing_to_sponsor', None) is True or bool(re.search(r'\b(willing to sponsor|visa sponsorship available|sponsorship provided)\b', desc_lower))
+            negative = bool(re.search(r'\b(no sponsorship|no h1b|no visa sponsorship|unable to sponsor)\b', desc_lower))
+            if not positive or negative:
                 rejection_reasons["sponsorship"] += 1
+                if decision_reasons is not None:
+                    decision_reasons[job.job_url] = "sponsorship"
                 continue
                 
         # 7. Client Preferences (custom rule matching)
         if not matches_preferences(job, client_prefs):
             rejection_reasons["client_prefs"] += 1
+            if decision_reasons is not None:
+                decision_reasons[job.job_url] = "client_prefs"
             continue
             
         seen_urls.add(job.job_url)
         filtered_jobs.append(job)
+        if decision_reasons is not None:
+            decision_reasons[job.job_url] = "accepted"
         
-    print(f"Filter stats for {requirements.get('applywizz_id', 'client')}: {len(jobs)} input -> {len(filtered_jobs)} matched. Rejections: {rejection_reasons}")
+    print(f"Filter stats: {len(jobs)} input -> {len(filtered_jobs)} matched. Rejections: {rejection_reasons}")
     return filtered_jobs
 

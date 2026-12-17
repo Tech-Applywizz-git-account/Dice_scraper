@@ -3,7 +3,9 @@ import json
 import re
 import requests
 from config import ACTIVE_CLIENTS_URL, CLIENT_DETAILS_URL, JOB_ROLES_URL, CLIENTS_FILE
-from filtering import extract_state_from_location
+from filtering import extract_state_from_location, US_STATES, US_STATE_NAMES
+
+API_TIMEOUT_SECONDS = 20
 
 def get_active_clients():
     """
@@ -18,31 +20,31 @@ def get_active_clients():
             if isinstance(data, list):
                 ids = [str(x).strip() for x in data if str(x).strip()]
                 if ids:
-                    print(f"Loaded {len(ids)} clients from {CLIENTS_FILE}: {ids}")
+                    print(f"Loaded {len(ids)} clients from local file")
                     return ids
             elif isinstance(data, dict):
                 ids = data.get("applywizz_ids") or data.get("clients") or []
                 ids = [str(x).strip() for x in ids if str(x).strip()]
                 if ids:
-                    print(f"Loaded {len(ids)} clients from {CLIENTS_FILE}: {ids}")
+                    print(f"Loaded {len(ids)} clients from local file")
                     return ids
         except Exception as e:
-            print(f"Warning: Failed to read {CLIENTS_FILE}: {e}. Falling back to API.")
+            print(f"Warning: Failed to read local client file ({type(e).__name__}); falling back to API")
 
-    response = requests.get(ACTIVE_CLIENTS_URL)
+    response = requests.get(ACTIVE_CLIENTS_URL, timeout=API_TIMEOUT_SECONDS)
     response.raise_for_status()
     data = response.json()
     return data.get("applywizz_ids", [])
 
 def get_client_details(applywizz_id):
     """Fetches details for a specific client."""
-    response = requests.get(CLIENT_DETAILS_URL, params={"applywizz_id": applywizz_id})
+    response = requests.get(CLIENT_DETAILS_URL, params={"applywizz_id": applywizz_id}, timeout=API_TIMEOUT_SECONDS)
     response.raise_for_status()
     return response.json()
 
 def get_job_roles():
     """Fetches the job roles metadata."""
-    response = requests.get(JOB_ROLES_URL)
+    response = requests.get(JOB_ROLES_URL, timeout=API_TIMEOUT_SECONDS)
     response.raise_for_status()
     return response.json()
 
@@ -78,16 +80,19 @@ def extract_client_requirements(client_details):
     experience_str = str(add_info.get("experience", "")).strip()
     experience = 0.0
     try:
-        import re
         match = re.search(r'(\d+(?:\.\d+)?)', experience_str)
         if match:
             experience = float(match.group(1))
     except Exception:
         pass
         
-    sponsorship = client_info.get("sponsorship", False)
+    sponsorship_raw = client_info.get("sponsorship", False)
+    sponsorship = (str(sponsorship_raw).strip().lower() in {"yes", "true", "1"}
+                   if isinstance(sponsorship_raw, str) else bool(sponsorship_raw))
     
     raw_locations = client_info.get("location_preferences", []) or []
+    if isinstance(raw_locations, str):
+        raw_locations = [raw_locations]
     NON_GEO_WORK_MODES = {"onsite", "remote", "hybrid", "work from home", "wfh", "open to remote", "remote only"}
     
     work_preference = str(add_info.get("work_preferences", "")).lower().strip()
@@ -100,18 +105,16 @@ def extract_client_requirements(client_details):
         else:
             work_preference = "all"
         
-    exclude_companies = add_info.get("exclude_companies", "[]")
-    try:
-        import json
-        if exclude_companies.startswith("["):
-            exclude_list = json.loads(exclude_companies)
-            # Handle list of strings vs string of comma separated
-            if len(exclude_list) == 1 and "," in exclude_list[0]:
-                exclude_list = [x.strip() for x in exclude_list[0].split(",")]
-        else:
-            exclude_list = [x.strip() for x in exclude_companies.split(",")]
-    except Exception:
-        exclude_list = [x.strip() for x in exclude_companies.split(",") if x.strip()]
+    exclude_raw = add_info.get("exclude_companies") or []
+    if isinstance(exclude_raw, str):
+        try:
+            parsed = json.loads(exclude_raw)
+            exclude_raw = parsed if isinstance(parsed, list) else exclude_raw
+        except ValueError:
+            pass
+    if isinstance(exclude_raw, str):
+        exclude_raw = exclude_raw.split(",")
+    exclude_list = [str(x).strip() for x in exclude_raw if str(x).strip().lower() not in {"", "na", "none"}]
         
     country = client_info.get("country") or add_info.get("country")
     if not country:
@@ -133,8 +136,7 @@ def extract_client_requirements(client_details):
     home_state = extract_state_from_location(state_residence)
     client_residence_str = state_residence if state_residence and state_residence.lower() != 'na' else country
     willing_to_relocate = add_info.get("willing_to_relocate", True)
-    
-    raw_locations = client_info.get("location_preferences", [])
+
     valid_locs = [
         str(l).strip() for l in raw_locations 
         if str(l).strip() and str(l).strip().lower() not in ["no", "none", "na", "n/a", "nil", "null"]
@@ -151,28 +153,12 @@ def extract_client_requirements(client_details):
         if loc_clean.lower() not in [l.lower() for l in locations]:
             locations.append(loc_clean)
 
-    # 1. First: Client's explicit preferred locations
+    # Only explicit U.S. preferences are eligible in this Dice workflow.
     for loc in valid_locs:
-        if loc and loc.lower() != country.lower():
+        loc_lower = loc.lower()
+        state_part = loc_lower.split(',')[-1].strip()
+        if loc_lower in {"united states", "united states of america", "usa", "us"} or state_part in US_STATES or state_part in US_STATE_NAMES:
             add_location(loc)
-
-    # 2. Then: Client location (residence / home state)
-    if state_residence and state_residence.lower() not in ["na", "none", "no", "n/a", country.lower()]:
-        if home_state and home_state.lower() != state_residence.lower():
-            add_location(state_residence)
-            add_location(home_state)
-        elif home_state:
-            add_location(home_state)
-        else:
-            add_location(state_residence)
-    elif home_state:
-        add_location(home_state)
-
-    # 3. Then: Whole client's country at the end
-    if country:
-        add_location(country)
-    else:
-        add_location("United States")
 
     preferred_locations_str = ", ".join(locations)
     
@@ -191,7 +177,9 @@ def extract_client_requirements(client_details):
         "locations": locations,
         "client_location": client_residence_str,
         "client_preferred_locations": preferred_locations_str,
-        "country": country,
+        "country": "United States",
+        "client_country": country,
+        "client_preferences": add_info.get("client_preferences") or "",
         "state_of_residence": state_residence,
         "willing_to_relocate": willing_to_relocate
     }

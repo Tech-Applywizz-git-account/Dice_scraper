@@ -13,7 +13,7 @@ from filtering import (
     clean_role_name,
 )
 from worker import build_search_roles
-from process_clients import get_jobs_from_dice
+from dice_search import get_jobs_from_dice
 
 CLIENTS = [
     "AWL-27273",

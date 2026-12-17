@@ -1,0 +1,7 @@
+unit	decision	evidence	verification
+baseline	Keep scheduled Dice path and manual Dice tools	render.yaml starts scheduler.py and rq worker; dice_search.py calls jobspy_enhanced.dice	Real Dice import; 26 tests in tests/ and 20 in test_filtering passed before edits
+board packages	Remove six non-Dice board directories and generic package entry point	No production call uses another board; old package initializer imported them eagerly	Real Dice import; same 26 and 20 tests passed
+package publishing	Remove old Poetry and PyPI workflows; keep one Dice test workflow	Render installs requirements.txt; package workflows targeted multi-board library	CI YAML parsed; test commands passed locally
+shared code	Keep Dice model and helpers; remove board-only fields and unused helpers	Dice imports create_session, create_logger, markdown_converter, and extract_emails_from_text	Real Dice import; same 26 and 20 tests passed
+dependencies	Keep direct Dice and service requirements plus optional CSV/Excel dependencies	Static import scan of retained Python files; Dice CSV/Excel methods use pandas and openpyxl	Fresh virtual environment installed requirements.txt and playwright; pip check passed
+local artifacts	Ignore reports and browser captures without deleting them	These files are local outputs, not scheduled inputs	git check-ignore matched reports/, .playwright-mcp/, and scraped_jobs_analysis_report.md

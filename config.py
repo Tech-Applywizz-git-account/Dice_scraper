@@ -13,7 +13,7 @@ JOB_ROLES_URL = os.getenv("JOB_ROLES_URL", "https://dashboard.apply-wizz.com/job
 # Redis URL for the queue
 REDIS_URL = os.getenv("REDIS_URL")
 
-# Database URL for Azure PostgreSQL
+# PostgreSQL connection URL for the database hosted in AWS
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 # Configuration for workers
@@ -28,7 +28,7 @@ CLIENTS_FILE = os.getenv("CLIENTS_FILE", "clients.json")
 
 def validate_config():
     if not DATABASE_URL:
-        raise ValueError("CRITICAL ERROR: DATABASE_URL environment variable is missing. It is required for connecting to Azure PostgreSQL.")
+        raise ValueError("CRITICAL ERROR: DATABASE_URL environment variable is missing. It is required for connecting to PostgreSQL in AWS.")
     
     if not REDIS_URL:
         # We might not need Redis strictly if running in --test-mode locally, but good to check normally.

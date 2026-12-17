@@ -5,18 +5,10 @@ from rq import Queue
 from config import REDIS_URL
 from api_client import get_active_clients
 from worker import process_client
-from database import init_db
 
 def run_scheduler():
     print("Daily scraping started")
-    
-    # Initialize DB (create unique constraint if needed)
-    try:
-        init_db()
-    except Exception as e:
-        print(f"Database initialization failed: {e}")
-        print("Proceeding anyway, as the constraint might already exist...")
-        
+
     if not REDIS_URL:
         print("CRITICAL ERROR: REDIS_URL is required to run the scheduler.")
         sys.exit(1)
@@ -24,7 +16,7 @@ def run_scheduler():
     try:
         active_ids = get_active_clients()
     except Exception as e:
-        print(f"Failed to fetch active clients: {e}")
+        print(f"Failed to fetch active clients ({type(e).__name__})")
         sys.exit(1)
         
     print(f"Active clients found: {len(active_ids)}")
@@ -38,8 +30,8 @@ def run_scheduler():
     for awl_id in active_ids:
         # Enqueue each client ID as a separate task
         # result_ttl=0 ensures we don't store job results in Redis, saving memory on the free tier.
-        q.enqueue(process_client, awl_id, job_timeout='1h', result_ttl=0, retry=None)
-        print(f"Queued {awl_id}")
+        q.enqueue(process_client, awl_id, job_timeout='1h', result_ttl=0, retry=None,
+                  description='Process Dice client')
         
     print(f"Successfully queued {len(active_ids)} clients. Scheduler exiting.")
 

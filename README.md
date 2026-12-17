@@ -1,305 +1,49 @@
-<img src="https://github.com/A6h9lash/jobspy-enhanced-scraper/assets/78247585/ae185b7e-e444-4712-8bb9-fa97f53e896b" width="400">
+# ApplyWizz Dice scraper
 
-[![Build Status](https://github.com/A6h9lash/jobspy-enhanced-scraper/actions/workflows/build.yml/badge.svg)](https://github.com/A6h9lash/jobspy-enhanced-scraper/actions/workflows/build.yml)
-[![Test Status](https://github.com/A6h9lash/jobspy-enhanced-scraper/actions/workflows/test.yml/badge.svg)](https://github.com/A6h9lash/jobspy-enhanced-scraper/actions/workflows/test.yml)
-[![PyPI Version](https://img.shields.io/pypi/v/jobspy-enhanced-scraper.svg)](https://pypi.org/project/jobspy-enhanced-scraper/)
+This service finds Dice jobs for active ApplyWizz clients. Each stored match belongs to one `applywizz_id` and one job URL. It uses the ApplyWizz APIs for client requirements and PostgreSQL hosted in AWS for matched jobs.
 
-**JobSpy Enhanced Scraper** is an enhanced job scraping library with the goal of aggregating all the jobs from popular job boards with one tool. This enhanced version includes improved filtering capabilities and fixes for LinkedIn and Indeed limitations.
+## Production flow
 
-## 🚀 **What's New in Enhanced Version**
+`render.yaml` defines a daily cron job and an RQ worker. The cron job runs `scheduler.py`, fetches active client IDs, and queues one task per client. The worker runs `worker.process_client` for each task. It gets client requirements from `api_client.py`, searches Dice through `dice_search.py` and `jobspy_enhanced/dice/`, applies `filtering.py`, and writes accepted matches through `database.py`.
 
-- ✅ **Fixed LinkedIn Limitations**: Can now combine `hours_old` + `easy_apply` + `job_type` + `is_remote`
-- ✅ **Fixed Indeed Limitations**: Can now combine `hours_old` + `job_type` + `is_remote` + `easy_apply`
-- ✅ **Enhanced Filtering**: All scrapers now support multiple filter combinations
-- ✅ **Improved Performance**: Better error handling and rate limiting management
-- ✅ **Backward Compatible**: All existing code continues to work
+The cron schedule is `0 19 * * 0-4`, at 19:00 UTC Sunday through Thursday. The scheduler does not scrape jobs or change the database schema. The production `public.dice_scraped_jobs` table and its unique `(url, applywizz_id)` constraint must exist before deployment.
 
-## Features
+## Setup
 
-- Scrapes job postings from **LinkedIn**, **Indeed**, **Glassdoor**, **Google**, **ZipRecruiter**, & other job boards concurrently
-- Aggregates the job postings in a dataframe
-- Proxies support to bypass blocking
+Use Python 3.10 or newer. Install production dependencies with:
 
-![jobspy](https://github.com/A6h9lash/jobspy-enhanced-scraper/assets/78247585/ec7ef355-05f6-4fd3-8161-a817e31c5c57)
-
-### Installation
-
-```
-pip install -U jobspy-enhanced-scraper
+```sh
+python -m pip install -r requirements.txt
 ```
 
-_Python version >= [3.10](https://www.python.org/downloads/release/python-3100/) required_
+Set `REDIS_URL` and `DATABASE_URL` for both Render services. The ApplyWizz API URLs have defaults in `config.py` and can be overridden with `ACTIVE_CLIENTS_URL`, `CLIENT_DETAILS_URL`, and `JOB_ROLES_URL`. See `.env.example` for local configuration. Keep real credentials out of Git.
 
-### Usage
+## Local checks
 
-```python
-import csv
-from jobspy_enhanced import scrape_jobs
+Run the offline tests with:
 
-jobs = scrape_jobs(
-    site_name=["indeed", "linkedin", "zip_recruiter", "google"], # "glassdoor", "naukri"
-    search_term="software engineer",
-    google_search_term="software engineer jobs near San Francisco, CA since yesterday",
-    location="San Francisco, CA",
-    results_wanted=20,
-    hours_old=72,
-    country_indeed='USA',
-    
-    # linkedin_fetch_description=True # gets more info such as description, direct job url (slower)
-    # proxies=["208.195.175.46:65095", "208.195.175.45:65095", "localhost"],
-)
-print(f"Found {len(jobs)} jobs")
-print(jobs.head())
-jobs.to_csv("jobs.csv", quoting=csv.QUOTE_NONNUMERIC, escapechar="\\", index=False) # to_excel
+```sh
+python -m pip install playwright
+python -m unittest discover -s tests -q
+python -m unittest test_filtering -q
 ```
 
-### Output
+The test suite imports Playwright for the optional dry-run tool. These commands do not call the live ApplyWizz API or write to PostgreSQL.
 
-```
-SITE           TITLE                             COMPANY           CITY          STATE  JOB_TYPE  INTERVAL  MIN_AMOUNT  MAX_AMOUNT  JOB_URL                                            DESCRIPTION
-indeed         Software Engineer                 AMERICAN SYSTEMS  Arlington     VA     None      yearly    200000      150000      https://www.indeed.com/viewjob?jk=5e409e577046...  THIS POSITION COMES WITH A 10K SIGNING BONUS!...
-indeed         Senior Software Engineer          TherapyNotes.com  Philadelphia  PA     fulltime  yearly    135000      110000      https://www.indeed.com/viewjob?jk=da39574a40cb...  About Us TherapyNotes is the national leader i...
-linkedin       Software Engineer - Early Career  Lockheed Martin   Sunnyvale     CA     fulltime  yearly    None        None        https://www.linkedin.com/jobs/view/3693012711      Description:By bringing together people that u...
-linkedin       Full-Stack Software Engineer      Rain              New York      NY     fulltime  yearly    None        None        https://www.linkedin.com/jobs/view/3696158877      Rain’s mission is to create the fastest and ea...
-zip_recruiter Software Engineer - New Grad       ZipRecruiter      Santa Monica  CA     fulltime  yearly    130000      150000      https://www.ziprecruiter.com/jobs/ziprecruiter...  We offer a hybrid work environment. Most US-ba...
-zip_recruiter Software Developer                 TEKsystems        Phoenix       AZ     fulltime  hourly    65          75          https://www.ziprecruiter.com/jobs/teksystems-0...  Top Skills' Details• 6 years of Java developme...
+To run a manual worker scrape without Redis or database writes:
 
+```sh
+python worker.py --test-mode --limit 5
 ```
 
-### Parameters for `scrape_jobs()`
+The worker writes `local-data/output/test_results_clients.csv` by default. This ignored local CSV keeps the client columns used for testing. Keep it local.
 
-```plaintext
-Optional
-├── site_name (list|str): 
-|    linkedin, zip_recruiter, indeed, glassdoor, google, naukri
-|    (default is all)
-│
-├── search_term (str)
-|
-├── google_search_term (str)
-|     search term for google jobs. This is the only param for filtering google jobs.
-│
-├── location (str)
-│
-├── distance (int): 
-|    in miles, default 50
-│
-├── job_type (str): 
-|    fulltime, parttime, internship, contract
-│
-├── proxies (list): 
-|    in format ['user:pass@host:port', 'localhost']
-|    each job board scraper will round robin through the proxies
-|
-├── is_remote (bool)
-│
-├── results_wanted (int): 
-|    number of job results to retrieve for each site specified in 'site_name'
-│
-├── easy_apply (bool): 
-|    filters for jobs that are hosted on the job board site (LinkedIn easy apply filter no longer works)
-|
-├── user_agent (str): 
-|    override the default user agent which may be outdated
-│
-├── description_format (str): 
-|    markdown, html (Format type of the job descriptions. Default is markdown.)
-│
-├── offset (int): 
-|    starts the search from an offset (e.g. 25 will start the search from the 25th result)
-│
-├── hours_old (int): 
-|    filters jobs by the number of hours since the job was posted 
-|    (ZipRecruiter and Glassdoor round up to next day.)
-│
-├── verbose (int) {0, 1, 2}: 
-|    Controls the verbosity of the runtime printouts 
-|    (0 prints only errors, 1 is errors+warnings, 2 is all logs. Default is 2.)
+The separate CSV client command accepts an input file:
 
-├── linkedin_fetch_description (bool): 
-|    fetches full description and direct job url for LinkedIn (Increases requests by O(n))
-│
-├── linkedin_company_ids (list[int]): 
-|    searches for linkedin jobs with specific company ids
-|
-├── country_indeed (str): 
-|    filters the country on Indeed & Glassdoor (see below for correct spelling)
-|
-├── enforce_annual_salary (bool): 
-|    converts wages to annual salary
-|
-├── ca_cert (str)
-|    path to CA Certificate file for proxies
+```sh
+python -m scripts.process_clients_csv INPUT.csv
 ```
 
-```
-├── Indeed limitations:
-|    ✅ FIXED: All filters can now be combined:
-|    - hours_old + job_type + is_remote + easy_apply
-│
-└── LinkedIn limitations:
-|    ✅ FIXED: All filters can now be combined:
-|    - hours_old + easy_apply + job_type + is_remote
-```
+It writes `local-data/output/final_results.csv` by default. Use `--test-mode` for the first five input clients or `--output PATH` for another local path. `local-data/` is ignored by Git because these files may contain client details.
 
-## Supported Countries for Job Searching
-
-### **LinkedIn**
-
-LinkedIn searches globally & uses only the `location` parameter. 
-
-### **ZipRecruiter**
-
-ZipRecruiter searches for jobs in **US/Canada** & uses only the `location` parameter.
-
-### **Indeed / Glassdoor**
-
-Indeed & Glassdoor supports most countries, but the `country_indeed` parameter is required. Additionally, use the `location`
-parameter to narrow down the location, e.g. city & state if necessary. 
-
-You can specify the following countries when searching on Indeed (use the exact name, * indicates support for Glassdoor):
-
-|                      |              |            |                |
-|----------------------|--------------|------------|----------------|
-| Argentina            | Australia*   | Austria*   | Bahrain        |
-| Belgium*             | Brazil*      | Canada*    | Chile          |
-| China                | Colombia     | Costa Rica | Czech Republic |
-| Denmark              | Ecuador      | Egypt      | Finland        |
-| France*              | Germany*     | Greece     | Hong Kong*     |
-| Hungary              | India*       | Indonesia  | Ireland*       |
-| Israel               | Italy*       | Japan      | Kuwait         |
-| Luxembourg           | Malaysia     | Mexico*    | Morocco        |
-| Netherlands*         | New Zealand* | Nigeria    | Norway         |
-| Oman                 | Pakistan     | Panama     | Peru           |
-| Philippines          | Poland       | Portugal   | Qatar          |
-| Romania              | Saudi Arabia | Singapore* | South Africa   |
-| South Korea          | Spain*       | Sweden     | Switzerland*   |
-| Taiwan               | Thailand     | Turkey     | Ukraine        |
-| United Arab Emirates | UK*          | USA*       | Uruguay        |
-| Venezuela            | Vietnam*     |            |                |
-
-
-
-
-## Notes
-* Indeed is the best scraper currently with no rate limiting.  
-* All the job board endpoints are capped at around 1000 jobs on a given search.  
-* LinkedIn is the most restrictive and usually rate limits around the 10th page with one ip. Proxies are a must basically.
-
-## Frequently Asked Questions
-
----
-**Q: Why is Indeed giving unrelated roles?**  
-**A:** Indeed searches the description too.
-
-- use - to remove words
-- "" for exact match
-
-Example of a good Indeed query
-
-```py
-search_term='"engineering intern" software summer (java OR python OR c++) 2025 -tax -marketing'
-```
-
-This searches the description/title and must include software, summer, 2025, one of the languages, engineering intern exactly, no tax, no marketing.
-
----
-
-**Q: No results when using "google"?**  
-**A:** You have to use super specific syntax. Search for google jobs on your browser and then whatever pops up in the google jobs search box after applying some filters is what you need to copy & paste into the google_search_term. 
-
----
-
-**Q: Received a response code 429?**  
-**A:** This indicates that you have been blocked by the job board site for sending too many requests. All of the job board sites are aggressive with blocking. We recommend:
-
-- Wait some time between scrapes (site-dependent).
-- Try using the proxies param to change your IP address.
-
----
-
-### JobPost Schema
-
-```plaintext
-JobPost
-├── title
-├── company
-├── company_url
-├── job_url
-├── location
-│   ├── country
-│   ├── city
-│   ├── state
-├── is_remote
-├── description
-├── job_type: fulltime, parttime, internship, contract
-├── job_function
-│   ├── interval: yearly, monthly, weekly, daily, hourly
-│   ├── min_amount
-│   ├── max_amount
-│   ├── currency
-│   └── salary_source: direct_data, description (parsed from posting)
-├── date_posted
-└── emails
-
-Linkedin specific
-└── job_level
-
-Linkedin & Indeed specific
-└── company_industry
-
-Indeed specific
-├── company_country
-├── company_addresses
-├── company_employees_label
-├── company_revenue_label
-├── company_description
-└── company_logo
-
-Naukri specific
-├── skills
-├── experience_range
-├── company_rating
-├── company_reviews_count
-├── vacancy_count
-└── work_from_home_type
-```
-
-## Render Deployment (Distributed Workers)
-
-This project has been architected to run on [Render](https://render.com) using a distributed worker architecture powered by a free Redis instance and Azure PostgreSQL. 
-
-The architecture consists of:
-1. **Worker Service**: Consumes tasks from the Redis queue. You can scale this horizontally on Render to process multiple clients concurrently.
-2. **Cron Job (Daily Scheduler)**: Runs once a day to fetch the active clients list from the ApplyWizz API and queue exactly one task per `applywizz_id`. It does not perform any scraping itself.
-3. **Render Key Value (Redis)**: Used strictly as a lightweight RQ queue to pass the `applywizz_id` to the workers. Large scraped data is NOT stored here, ensuring full compatibility with Render's Free Key Value tier.
-
-### Deployment Steps
-1. Connect this repository to your Render account.
-2. In your Render Dashboard, create a new **Key Value** service (this is Render's free Redis replacement).
-3. Create the two background services (you can use the included `render.yaml` Blueprint or manually set them up):
-   - **Background Worker**:
-     - Environment: Python
-     - Build Command: `pip install -r requirements.txt`
-     - Start Command: `rq worker`
-   - **Cron Job**:
-     - Environment: Python
-     - Schedule: `0 0 * * *` (Daily at Midnight UTC, or adjust as needed)
-     - Build Command: `pip install -r requirements.txt`
-     - Start Command: `python scheduler.py`
-
-### ⚠️ IMPORTANT: Environment Variables
-You **MUST** configure the following Environment Variables directly in the Render Dashboard for both the Worker and the Cron Job. Do **not** hardcode or commit them to the codebase:
-
-* `DATABASE_URL`: Your exact Azure PostgreSQL Connection String.
-* `REDIS_URL`: The Internal or External connection string from your Render Key Value instance.
-* `ACTIVE_CLIENTS_URL`: (Optional) Defaults to the active clients API.
-* `CLIENT_DETAILS_URL`: (Optional) Defaults to the client details API.
-* `JOB_ROLES_URL`: (Optional) Defaults to the job roles API.
-
-### Local Testing
-To test the worker locally without Redis, create a `.env` file (see `.env.example`) with your `DATABASE_URL`, and run:
-```bash
-python worker.py --test-mode
-```
-This will fetch the first 5 active clients and process them synchronously, saving the results to your Azure PostgreSQL database.
+Manual audit and dry-run tools live in `scripts/` and in the root-level `live_dry_run.py`, `matching_report.py`, and `run_contract_test.py`. They are not part of the scheduled service.

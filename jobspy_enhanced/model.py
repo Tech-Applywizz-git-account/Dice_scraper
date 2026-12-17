@@ -58,11 +58,7 @@ class JobType(Enum):
 
 
 class Country(Enum):
-    """
-    Gets the subdomain for Indeed and Glassdoor.
-    The second item in the tuple is the subdomain (and API country code if there's a ':' separator) for Indeed
-    The third item in the tuple is the subdomain (and tld if there's a ':' separator) for Glassdoor
-    """
+    """Country names accepted by Dice search inputs."""
 
     ARGENTINA = ("argentina", "ar", "com.ar")
     AUSTRALIA = ("australia", "au", "com.au")
@@ -137,33 +133,6 @@ class Country(Enum):
     VENEZUELA = ("venezuela", "ve")
     VIETNAM = ("vietnam", "vn", "com")
 
-    # internal for ziprecruiter
-    US_CANADA = ("usa/ca", "www")
-
-    # internal for linkedin
-    WORLDWIDE = ("worldwide", "www")
-
-    @property
-    def indeed_domain_value(self):
-        subdomain, _, api_country_code = self.value[1].partition(":")
-        if subdomain and api_country_code:
-            return subdomain, api_country_code.upper()
-        return self.value[1], self.value[1].upper()
-
-    @property
-    def glassdoor_domain_value(self):
-        if len(self.value) == 3:
-            subdomain, _, domain = self.value[2].partition(":")
-            if subdomain and domain:
-                return f"{subdomain}.glassdoor.{domain}"
-            else:
-                return f"www.glassdoor.{self.value[2]}"
-        else:
-            raise Exception(f"Glassdoor is not available for {self.name}")
-
-    def get_glassdoor_url(self):
-        return f"https://{self.glassdoor_domain_value}/"
-
     @classmethod
     def from_string(cls, country_str: str):
         """Convert a string to the corresponding Country enum."""
@@ -191,10 +160,7 @@ class Location(BaseModel):
             location_parts.append(self.state)
         if isinstance(self.country, str):
             location_parts.append(self.country)
-        elif self.country and self.country not in (
-            Country.US_CANADA,
-            Country.WORLDWIDE,
-        ):
+        elif self.country:
             country_name = self.country.value[0]
             if "," in country_name:
                 country_name = country_name.split(",")[0]
@@ -257,22 +223,7 @@ class JobPost(BaseModel):
     is_remote: bool | None = None
     listing_type: str | None = None
 
-    # LinkedIn specific
-    job_level: str | None = None
-
-    # LinkedIn and Indeed specific
-    company_industry: str | None = None
-
-    # Indeed specific
-    company_addresses: str | None = None
-    company_num_employees: str | None = None
-    company_revenue: str | None = None
-    company_description: str | None = None
     company_logo: str | None = None
-    banner_photo_url: str | None = None
-
-    # LinkedIn only atm
-    job_function: str | None = None
 
     # Dice / Applywizz specific
     skills: list[str] | None = None
@@ -285,24 +236,12 @@ class JobResponse(BaseModel):
 
 
 class Site(Enum):
-    LINKEDIN = "linkedin"
-    INDEED = "indeed"
-    ZIP_RECRUITER = "zip_recruiter"
-    GLASSDOOR = "glassdoor"
-    GOOGLE = "google"
-    NAUKRI = "naukri"
     DICE = "dice"
-
-
-class SalarySource(Enum):
-    DIRECT_DATA = "direct_data"
-    DESCRIPTION = "description"
 
 
 class ScraperInput(BaseModel):
     site_type: list[Site]
     search_term: str | None = None
-    google_search_term: str | None = None
 
     location: str | None = None
     country: Country | None = Country.USA
@@ -310,15 +249,10 @@ class ScraperInput(BaseModel):
     is_remote: bool = False
     job_type: JobType | None = None
     easy_apply: bool | None = None
-    experience_level: int | None = None  # 1=Internship, 2=Entry Level, 3=Associate, 4=Mid-Senior level, 5=Director
     offset: int = 0
-    linkedin_fetch_description: bool = False
-    linkedin_company_ids: list[int] | None = None
     description_format: DescriptionFormat | None = DescriptionFormat.MARKDOWN
 
     request_timeout: int = 60
-    rate_limit_mode: str = "normal"  # "fast", "normal", "conservative", "aggressive"
-
     results_wanted: int = 15
     hours_old: int | None = None
 

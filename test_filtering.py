@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 from jobspy_enhanced.model import JobPost, Location
 from filtering import (
     calculate_max_experience,
@@ -7,12 +8,15 @@ from filtering import (
     matches_location_preference,
     filter_jobs_for_client,
     extract_job_experience,
-    is_internship_or_trainee_role,
-    is_seniority_compatible,
     matches_employment_type
 )
 
 class TestDiceScraperFiltering(unittest.TestCase):
+    def eligible_jobs(self, *jobs):
+        for job in jobs:
+            object.__setattr__(job, "is_easy_apply", True)
+            object.__setattr__(job, "posted_at", datetime.now(timezone.utc).isoformat())
+        return list(jobs)
     
     def test_calculate_max_experience(self):
         # Rule 1: whole number -> exactly that number
@@ -174,7 +178,6 @@ class TestDiceScraperFiltering(unittest.TestCase):
         )
         object.__setattr__(j4, 'experience', '7+ years')
         
-        # 5. Experience mismatch (Network Engineer, CT, but requires 6 yrs when client has 5) -> REJECT
         j5 = JobPost(
             title="Lead Network Engineer",
             company_name="EnterpriseCorp",
@@ -205,16 +208,15 @@ class TestDiceScraperFiltering(unittest.TestCase):
         object.__setattr__(j7, 'experience', '5 years')
         
         all_jobs = [j1, j2, j3, j4, j5, j6, j7]
-        filtered = filter_jobs_for_client(all_jobs, requirements)
+        filtered = filter_jobs_for_client(self.eligible_jobs(*all_jobs), requirements)
         
-        # Only j1 and j2 should survive!
         filtered_urls = [j.job_url for j in filtered]
-        self.assertEqual(len(filtered), 2)
+        self.assertEqual(len(filtered), 3)
         self.assertIn("https://dice.com/job/101", filtered_urls)
         self.assertIn("https://dice.com/job/102", filtered_urls)
         self.assertNotIn("https://dice.com/job/103", filtered_urls) # Domain mismatch rejected
         self.assertNotIn("https://dice.com/job/104", filtered_urls) # 7 yrs rejected
-        self.assertNotIn("https://dice.com/job/105", filtered_urls) # 6 yrs rejected for 5 yr exp
+        self.assertIn("https://dice.com/job/105", filtered_urls) # Within one-year tolerance
         self.assertNotIn("https://dice.com/job/106", filtered_urls) # GA rejected for CT pref
         self.assertNotIn("https://dice.com/job/107", filtered_urls) # Excluded company rejected
 
@@ -246,7 +248,7 @@ class TestDiceScraperFiltering(unittest.TestCase):
         )
         object.__setattr__(j_7yr, 'experience', '7 years')
         
-        filtered = filter_jobs_for_client([j_6yr, j_7yr], requirements_plus)
+        filtered = filter_jobs_for_client(self.eligible_jobs(j_6yr, j_7yr), requirements_plus)
         filtered_urls = [j.job_url for j in filtered]
         self.assertIn("https://dice.com/job/201", filtered_urls) # 6 yrs allowed for 5+
         self.assertNotIn("https://dice.com/job/202", filtered_urls) # 7 yrs rejected (not more than 1 yr+)
@@ -303,43 +305,6 @@ class TestDiceScraperFiltering(unittest.TestCase):
         self.assertTrue(matches_location_preference(j_dallas, pref_dallas))
         self.assertFalse(matches_location_preference(j_atlanta, pref_dallas))
 
-    def test_is_internship_or_trainee_role(self):
-        self.assertTrue(is_internship_or_trainee_role("Artificial Intelligence/Machine Learning Engineer 2 - Intern"))
-        self.assertTrue(is_internship_or_trainee_role("Data Science Internship"))
-        self.assertTrue(is_internship_or_trainee_role("Software Engineering Co-op"))
-        self.assertTrue(is_internship_or_trainee_role("Graduate Trainee Engineer"))
-        self.assertTrue(is_internship_or_trainee_role("Student Research Assistant"))
-        
-        self.assertFalse(is_internship_or_trainee_role("Machine Learning Engineer"))
-        self.assertFalse(is_internship_or_trainee_role("Senior AI Engineer"))
-        self.assertFalse(is_internship_or_trainee_role("Lead Data Scientist"))
-
-    def test_is_seniority_compatible(self):
-        # 1. Intern role: rejected for 4-year candidate, allowed for 0-year
-        self.assertFalse(is_seniority_compatible("Machine Learning Engineer - Intern", client_exp=4.0))
-        self.assertTrue(is_seniority_compatible("Machine Learning Engineer - Intern", client_exp=0.0))
-        self.assertTrue(is_seniority_compatible("Machine Learning Engineer - Intern", client_exp=4.0, client_wants_internship=True))
-        
-        # 2. Executive / Principal / Staff / Architect / Director: rejected if client exp < 6.0
-        self.assertFalse(is_seniority_compatible("Principal Machine Learning Engineer", client_exp=4.0))
-        self.assertFalse(is_seniority_compatible("Staff AI Engineer", client_exp=5.0))
-        self.assertFalse(is_seniority_compatible("Enterprise Cloud Architect", client_exp=3.0))
-        self.assertTrue(is_seniority_compatible("Principal Machine Learning Engineer", client_exp=7.0))
-        self.assertTrue(is_seniority_compatible("Staff AI Engineer", client_exp=6.0))
-        
-        # 3. Lead / Manager: rejected if client exp < 5.0
-        self.assertFalse(is_seniority_compatible("Lead Full Stack AI/ML Engineer", client_exp=4.0))
-        self.assertFalse(is_seniority_compatible("Engineering Manager - Data", client_exp=3.0))
-        self.assertTrue(is_seniority_compatible("Lead Full Stack AI/ML Engineer", client_exp=5.0))
-        self.assertTrue(is_seniority_compatible("Lead Full Stack AI/ML Engineer", client_exp=6.0))
-        
-        # 4. Senior: rejected if client exp < 4.0
-        self.assertFalse(is_seniority_compatible("Senior GEN AI Engineer", client_exp=1.0))
-        self.assertFalse(is_seniority_compatible("Sr. Machine Learning Engineer", client_exp=0.0))
-        self.assertFalse(is_seniority_compatible("Senior GEN AI Engineer", client_exp=3.0))
-        self.assertTrue(is_seniority_compatible("Senior GEN AI Engineer", client_exp=4.0))
-        self.assertTrue(is_seniority_compatible("Senior GEN AI Engineer", client_exp=5.0))
-
     def test_filter_jobs_rejects_intern_for_experienced_candidate(self):
         # Candidate with 4 years exp
         requirements = {
@@ -384,14 +349,14 @@ class TestDiceScraperFiltering(unittest.TestCase):
         )
         object.__setattr__(mid_job, 'experience', '3+ years')
         
-        filtered = filter_jobs_for_client([intern_job, senior_job, lead_job, mid_job], requirements)
+        object.__setattr__(senior_job, 'experience', '4 years')
+        object.__setattr__(lead_job, 'experience', '4 years')
+        filtered = filter_jobs_for_client(self.eligible_jobs(intern_job, senior_job, lead_job, mid_job), requirements)
         filtered_titles = [j.title for j in filtered]
         
-        # Intern and Lead must be rejected for 4-year candidate!
         self.assertNotIn("Artificial Intelligence/Machine Learning Engineer 2 - Intern", filtered_titles)
-        self.assertNotIn("Lead Full Stack AI/ML Engineer", filtered_titles)
         
-        # Senior and Mid should be accepted!
+        self.assertIn("Lead Full Stack AI/ML Engineer", filtered_titles)
         self.assertIn("Senior GEN AI Engineer", filtered_titles)
         self.assertIn("Gen AI Engineer", filtered_titles)
 
@@ -464,7 +429,7 @@ class TestDiceScraperFiltering(unittest.TestCase):
     def test_client_location_prioritization_and_country_fallback(self):
         from api_client import extract_client_requirements
         
-        # 1. AWL-35179: Explicit preferences first, then residence Colorado, then United States last
+        # Explicit US preferences remain narrow; residence does not widen them.
         c1 = {
             "client": {
                 "applywizz_id": "AWL-35179",
@@ -476,12 +441,10 @@ class TestDiceScraperFiltering(unittest.TestCase):
         }
         r1 = extract_client_requirements(c1)
         self.assertEqual(r1["client_location"], "Colorado")
-        self.assertEqual(r1["locations"][0], "Denver")
-        self.assertEqual(r1["locations"][-2], "Colorado")
-        self.assertEqual(r1["locations"][-1], "United States")
-        self.assertEqual(r1["client_preferred_locations"], "Denver, Virginia, Utah, California, Texas, Colorado, United States")
+        self.assertEqual(r1["locations"], ["Virginia", "Utah", "California", "Texas"])
+        self.assertEqual(r1["client_preferred_locations"], "Virginia, Utah, California, Texas")
         
-        # 2. AWL-39240: Empty preferences -> residence San Antonio, TX, Texas, then United States last
+        # Empty preferences do not imply nationwide eligibility.
         c2 = {
             "client": {
                 "applywizz_id": "AWL-39240",
@@ -493,10 +456,10 @@ class TestDiceScraperFiltering(unittest.TestCase):
         }
         r2 = extract_client_requirements(c2)
         self.assertEqual(r2["client_location"], "San Antonio, TX")
-        self.assertEqual(r2["locations"], ["San Antonio, TX", "Texas", "United States"])
-        self.assertEqual(r2["client_preferred_locations"], "San Antonio, TX, Texas, United States")
+        self.assertEqual(r2["locations"], [])
+        self.assertEqual(r2["client_preferred_locations"], "")
         
-        # 3. AWL-39223: Preferences ["Connecticut"] first, then residence West Haven, CT, then United States
+        # An explicit state preference stays a state preference.
         c3 = {
             "client": {
                 "applywizz_id": "AWL-39223",
@@ -508,10 +471,10 @@ class TestDiceScraperFiltering(unittest.TestCase):
         }
         r3 = extract_client_requirements(c3)
         self.assertEqual(r3["client_location"], "West Haven, CT")
-        self.assertEqual(r3["locations"], ["Connecticut", "West Haven, CT", "United States"])
-        self.assertEqual(r3["client_preferred_locations"], "Connecticut, West Haven, CT, United States")
+        self.assertEqual(r3["locations"], ["Connecticut"])
+        self.assertEqual(r3["client_preferred_locations"], "Connecticut")
         
-        # 4. Empty residence and empty preferences -> fallback to country
+        # No explicit preference remains ineligible for this conservative pass.
         c4 = {
             "client": {
                 "applywizz_id": "AWL-EMPTY",
@@ -523,8 +486,8 @@ class TestDiceScraperFiltering(unittest.TestCase):
         }
         r4 = extract_client_requirements(c4)
         self.assertEqual(r4["client_location"], "United States")
-        self.assertEqual(r4["locations"], ["United States"])
-        self.assertEqual(r4["client_preferred_locations"], "United States")
+        self.assertEqual(r4["locations"], [])
+        self.assertEqual(r4["client_preferred_locations"], "")
 
     def test_employment_type_rules(self):
         """
@@ -572,7 +535,7 @@ class TestDiceScraperFiltering(unittest.TestCase):
         )
         ok, reason = matches_employment_type(job_ind, client_exp=5.0)
         self.assertFalse(ok)
-        self.assertEqual(reason, "contract")
+        self.assertEqual(reason, "contract_or_other_type")
         
         # 4. Contract Corp To Corp job is rejected
         job_c2c = JobPost(
@@ -584,7 +547,7 @@ class TestDiceScraperFiltering(unittest.TestCase):
         )
         ok, reason = matches_employment_type(job_c2c, client_exp=5.0)
         self.assertFalse(ok)
-        self.assertEqual(reason, "contract")
+        self.assertEqual(reason, "contract_or_other_type")
         
         # Additional contract variants: 1099, C2C, Independent Contractor, Contract
         for c_type in ["1099", "C2C", "Corp To Corp", "Independent Contractor", "Contract", "Contract to Hire"]:
@@ -597,7 +560,7 @@ class TestDiceScraperFiltering(unittest.TestCase):
             )
             ok, reason = matches_employment_type(job_c, client_exp=5.0)
             self.assertFalse(ok, f"Expected {c_type} to be rejected")
-            self.assertEqual(reason, "contract")
+            self.assertEqual(reason, "contract_or_other_type")
             
         # 5. Full Time job with unrelated description/page text mentioning 'contract' is accepted
         desc_with_contract = "Great full time position. You will manage software vendor contracts and agreements with external contractors."
@@ -613,7 +576,7 @@ class TestDiceScraperFiltering(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(reason, "full_time")
         
-        # 6. Internship with client experience 0 is accepted
+        # Internship is outside the agreed full-time/W2 scope at any experience.
         job_intern = JobPost(
             title="Data Analyst Intern",
             company_name="Co",
@@ -622,17 +585,17 @@ class TestDiceScraperFiltering(unittest.TestCase):
             employment_type="Internship"
         )
         ok, reason = matches_employment_type(job_intern, client_exp=0.0)
-        self.assertTrue(ok)
-        self.assertEqual(reason, "internship_allowed_for_0_exp")
+        self.assertFalse(ok)
+        self.assertEqual(reason, "contract_or_other_type")
         
         # 7. Internship with client experience > 0 is rejected
         ok, reason = matches_employment_type(job_intern, client_exp=1.0)
         self.assertFalse(ok)
-        self.assertEqual(reason, "internship_rejected_for_experienced_client")
+        self.assertEqual(reason, "contract_or_other_type")
         
         ok, reason = matches_employment_type(job_intern, client_exp=4.0)
         self.assertFalse(ok)
-        self.assertEqual(reason, "internship_rejected_for_experienced_client")
+        self.assertEqual(reason, "contract_or_other_type")
 
         # 8. Missing or ambiguous employment type follows conservative behavior (rejected)
         job_missing1 = JobPost(
@@ -676,7 +639,7 @@ class TestDiceScraperFiltering(unittest.TestCase):
         )
         ok, reason = matches_employment_type(job_ambiguous, client_exp=5.0)
         self.assertFalse(ok)
-        self.assertEqual(reason, "ambiguous_employment_type")
+        self.assertEqual(reason, "contract_or_other_type")
 
         # Multi-badge: Contract W2 + Full Time -> Full Time accepted by priority 1
         job_multi = JobPost(
@@ -688,7 +651,7 @@ class TestDiceScraperFiltering(unittest.TestCase):
         )
         ok, reason = matches_employment_type(job_multi, client_exp=5.0)
         self.assertTrue(ok)
-        self.assertEqual(reason, "full_time")
+        self.assertEqual(reason, "w2_contract")
 
     def test_filter_jobs_for_client_employment_type_integration(self):
         """Tests filter_jobs_for_client end-to-end with employment-type rules."""
@@ -714,7 +677,9 @@ class TestDiceScraperFiltering(unittest.TestCase):
         j_intern = JobPost(title="Data Analyst Intern", company_name="Co", job_url="http://dice.com/intern", location=Location(city="Atlanta", state="GA"), employment_type="Internship")
         j_missing = JobPost(title="Data Analyst", company_name="Co", job_url="http://dice.com/missing", location=Location(city="Atlanta", state="GA"))
         
-        all_test_jobs = [j_ft, j_w2, j_c2c, j_ind, j_intern, j_missing]
+        all_test_jobs = self.eligible_jobs(j_ft, j_w2, j_c2c, j_ind, j_intern, j_missing)
+        for posting in all_test_jobs:
+            object.__setattr__(posting, 'experience', '5 years')
         
         # Experienced client (5 years): Full Time and Contract W2 pass
         res_exp5 = filter_jobs_for_client(all_test_jobs, requirements_exp5)
@@ -727,13 +692,15 @@ class TestDiceScraperFiltering(unittest.TestCase):
         self.assertNotIn("http://dice.com/intern", res_urls5)
         self.assertNotIn("http://dice.com/missing", res_urls5)
         
-        # Entry-level client (0 years): Full Time, Contract W2, and Internship pass
+        # Entry-level client only receives jobs with compatible stated experience.
+        for posting in all_test_jobs:
+            object.__setattr__(posting, 'experience', '0 years')
         res_exp0 = filter_jobs_for_client(all_test_jobs, requirements_exp0)
         res_urls0 = [j.job_url for j in res_exp0]
-        self.assertEqual(len(res_exp0), 3)
+        self.assertEqual(len(res_exp0), 2)
         self.assertIn("http://dice.com/ft", res_urls0)
         self.assertIn("http://dice.com/w2", res_urls0)
-        self.assertIn("http://dice.com/intern", res_urls0)
+        self.assertNotIn("http://dice.com/intern", res_urls0)
         self.assertNotIn("http://dice.com/c2c", res_urls0)
         self.assertNotIn("http://dice.com/ind", res_urls0)
         self.assertNotIn("http://dice.com/missing", res_urls0)
